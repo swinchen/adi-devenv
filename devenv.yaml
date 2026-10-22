@@ -2,8 +2,8 @@
 
 inputs:
   nixpkgs:
-    url: github:NixOS/nixpkgs/nixos-unstable
-    # url: github:cachix/devenv-nixpkgs/rolling
+    url: github:cachix/devenv-nixpkgs/rolling
+    # url: github:NixOS/nixpkgs/nixos-unstable
 
 secretspec:
   enable: true

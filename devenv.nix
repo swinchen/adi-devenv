@@ -119,17 +119,23 @@ in
     pkgs.ccls              # C/C++ language server
     pkgs.cmake
     pkgs.clang-tools       # clang-format, clang-tidy, etc. (does not provide cc)
+    pkgs.bear
 
     # Board / boot tooling
     pkgs.ubootTools        # mkimage, dumpimage, fw_printenv...
     pkgs.dtc               # device-tree compiler
     pkgs.inetutils         # telnet (OpenOCD), ftp, etc.
     pkgs.sshuttle          # VPN-over-SSH into the lab network
+    pkgs.distrobox
+    pkgs.distrobox-tui
 
     # General utilities
     pkgs.jq
     pkgs.bat
     pkgs.pi-coding-agent
+    pkgs.wget
+    pkgs.htop
+    pkgs.elf-info
 
     # Mail: neomutt with GPG-encrypted OAuth2 tokens (Microsoft 365)
     pkgs.neomutt
