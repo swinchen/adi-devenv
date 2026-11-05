@@ -1,20 +1,24 @@
 # =============================================================================
-# ADI ADSP (SC5xx / SC8xx, Cortex-A55) development environment
+# ADI ADSP (SC5xx / SC8xx; Cortex-A55 and Cortex-A5) development environment
 # =============================================================================
 #
 # What this provides:
-#   * Three FHS sandboxes (see "FHS sandboxes" below) for building projects
+#   * Four FHS sandboxes (see "FHS sandboxes" below) for building projects
 #     whose build systems expect a conventional /usr, /lib layout:
-#       - buildroot-fhs : Buildroot (host toolchain, hardening disabled)
-#       - uboot-fhs     : U-Boot for ARM64, plus the ADI `ldr` boot-stream tool
-#       - linux-fhs     : Linux kernel for ARM64
+#       - buildroot-fhs  : Buildroot (host toolchain, hardening disabled)
+#       - arm64-fhs      : U-Boot and Linux kernel for 64-bit ARM (Cortex-A55,
+#                          e.g. SC598), plus the ADI `ldr` boot-stream tool
+#       - arm32-fhs      : U-Boot and Linux kernel for 32-bit ARM (Cortex-A5,
+#                          e.g. SC57x / SC58x), plus `ldr`
+#       - yocto-fhs      : Yocto / BitBake host tools (Yocto builds its own
+#                          cross toolchain)
 #   * Editor/dev tooling (ccls, clang-tools, cmake), board tooling (dtc,
 #     mkimage, sshuttle), and neomutt with an OAuth2 helper (mutt_oauth2).
 #   * Secrets (via secretspec, see secretspec.toml) exported as env vars.
 #
 # Usage:
 #   $ direnv allow        # or: devenv shell
-#   $ uboot-fhs           # drops you into a bash shell inside the sandbox
+#   $ arm64-fhs           # drops you into a bash shell inside the sandbox
 #   $ make ...            # build as usual; `exit` to leave the sandbox
 #
 # Requirements: Nix, devenv, (optionally) direnv. Secrets must be provisioned
@@ -30,20 +34,31 @@ let
   # ---------------------------------------------------------------------------
   # Cross toolchain
   # ---------------------------------------------------------------------------
-  # nixpkgs' aarch64 cross set. `buildPackages.gcc` / `.binutils` are the
-  # x86_64-hosted tools that target aarch64 and are exposed as
-  # `aarch64-unknown-linux-gnu-*` (matches CROSS_COMPILE below).
-  crossPkgs = pkgs.pkgsCross.aarch64-multiplatform;
-  crossPrefix = "aarch64-unknown-linux-gnu-";
+  # nixpkgs' aarch64 cross set, for Cortex-A55 targets. `buildPackages.gcc`
+  # / `.binutils` are the x86_64-hosted tools that target aarch64 and are
+  # exposed as `aarch64-unknown-linux-gnu-*` (matches CROSS_COMPILE below).
+  crossPkgsArm64 = pkgs.pkgsCross.aarch64-multiplatform;
+  crossPrefixArm64 = "aarch64-unknown-linux-gnu-";
+
+  # nixpkgs' 32-bit ARMv7-A hard-float cross set, for Cortex-A5 targets.
+  # Generic armv7-a/VFPv3-D16 defaults, which the Cortex-A5 supports; U-Boot
+  # and the kernel pass their own -mcpu/-march flags anyway.
+  crossPkgsArm32 = pkgs.pkgsCross.armv7l-hf-multiplatform;
+  crossPrefixArm32 = "armv7l-unknown-linux-gnueabihf-";
 
   # ---------------------------------------------------------------------------
   # adsp-ldr: ADI tool that turns U-Boot SPL/ELF images into boot streams
   # (.ldr) for ADSP processors. Not in nixpkgs; packaged in nix/adsp-ldr.nix
-  # and installed as `${crossPrefix}ldr` so U-Boot's `$(CROSS_COMPILE)ldr`
-  # finds it.
+  # and installed as `<cross prefix>ldr` so U-Boot's `$(CROSS_COMPILE)ldr`
+  # finds it; one build per toolchain prefix.
   # ---------------------------------------------------------------------------
-  adsp-ldr = import ./nix/adsp-ldr.nix {
+  adsp-ldr-arm64 = import ./nix/adsp-ldr.nix {
     inherit pkgs lib;
+    crossPrefix = crossPrefixArm64;
+  };
+  adsp-ldr-arm32 = import ./nix/adsp-ldr.nix {
+    inherit pkgs lib;
+    crossPrefix = crossPrefixArm32;
   };
 
   # ---------------------------------------------------------------------------
@@ -60,11 +75,11 @@ let
     ncurses.dev
   ];
 
-  # Extra tools shared by the U-Boot and kernel builds: aarch64 cross
+  # Extra tools shared by the U-Boot and kernel builds: the given cross
   # toolchain, Kconfig deps (bison/flex), host libs for signing/FIT/DT tools.
-  crossBuildPkgs = pkgs: with pkgs; [
-    crossPkgs.buildPackages.gcc
-    crossPkgs.buildPackages.binutils
+  crossBuildPkgs = cross: pkgs: with pkgs; [
+    cross.buildPackages.gcc
+    cross.buildPackages.binutils
     bison flex python3 python3Packages.setuptools swig
     openssl openssl.dev dtc libuuid gnutls pkg-config
   ];
@@ -84,24 +99,110 @@ let
     '';
   };
 
-  # U-Boot for ARM64. Includes adsp-ldr for generating .ldr boot streams.
-  uboot_fhs = pkgs.buildFHSEnv {
-    name = "uboot-fhs";
-    targetPkgs = pkgs: [ adsp-ldr ] ++ crossBuildPkgs pkgs ++ commonFhsPkgs pkgs;
+  # U-Boot and Linux kernel sandboxes, one per ARM architecture. Each serves
+  # both: the kernel needs ARCH, and U-Boot's config.mk resets ARCH from
+  # CONFIG_SYS_ARCH ("arm" for both), so the setting is harmless there.
+  # Both include adsp-ldr for generating .ldr boot streams.
+  mkArmFhs = { name, arch, cross, crossPrefix, ldr }: pkgs.buildFHSEnv {
+    inherit name;
+    targetPkgs = pkgs: [ ldr ] ++ crossBuildPkgs cross pkgs ++ commonFhsPkgs pkgs;
     runScript = "bash";
     profile = ''
+      export ARCH=${arch}
       export CROSS_COMPILE=${crossPrefix}
     '';
   };
 
-  # Linux kernel for ARM64.
-  linux_fhs = pkgs.buildFHSEnv {
-    name = "linux-fhs";
-    targetPkgs = pkgs: crossBuildPkgs pkgs ++ commonFhsPkgs pkgs;
+  # 64-bit ARM (Cortex-A55, e.g. SC598).
+  arm64_fhs = mkArmFhs {
+    name = "arm64-fhs";
+    arch = "arm64";
+    cross = crossPkgsArm64;
+    crossPrefix = crossPrefixArm64;
+    ldr = adsp-ldr-arm64;
+  };
+
+  # 32-bit ARM (Cortex-A5, e.g. SC57x / SC58x).
+  arm32_fhs = mkArmFhs {
+    name = "arm32-fhs";
+    arch = "arm";
+    cross = crossPkgsArm32;
+    crossPrefix = crossPrefixArm32;
+    ldr = adsp-ldr-arm32;
+  };
+
+  # Yocto / OpenEmbedded (BitBake). Yocto builds its own cross toolchain and
+  # most native tools, so this only provides the host tools it requires:
+  #   * everything in poky's HOSTTOOLS (meta/conf/bitbake.conf; BitBake
+  #     aborts if any is missing) and the useful HOSTTOOLS_NONFATAL ones,
+  #   * the Yocto Project "Required Packages for the Build Host" list
+  #     (python3 modules, texinfo, socat, locales, ...),
+  #   * `repo` for fetching the ADI layer manifests.
+  # Locales: BitBake clears the environment and switches to en_US.UTF-8, so
+  # LOCALE_ARCHIVE (needed by Nix's glibc to find glibcLocales) must be on
+  # BitBake's passthrough list or the sanity check fails.
+  #
+  # Host gcc for -native recipes. Pinned to GCC 14: Scarthgap's supported
+  # hosts ship GCC 11-14, and newer GCCs (stricter C23 defaults) break older
+  # -native sources.
+  # Poky ASSUME_PROVIDEs some host libraries (virtual/crypt-native, i.e.
+  # libcrypt + crypt.h; iconv/intl come with glibc). buildFHSEnv normally
+  # makes gcc search /usr/include and /usr/lib through NIX_CFLAGS_COMPILE /
+  # NIX_LDFLAGS, but BitBake strips those from task environments, so the
+  # paths are baked into the wrapper instead. Store paths (not /usr/lib) so
+  # the linker wrapper also adds an RPATH and the result runs.
+  yoctoHostCC = pkgs.wrapCCWith {
+    cc = pkgs.gcc14.cc;
+    extraBuildCommands = ''
+      echo "-idirafter ${lib.getDev pkgs.libxcrypt}/include" >> $out/nix-support/cc-cflags
+      echo "-L${lib.getLib pkgs.libxcrypt}/lib" >> $out/nix-support/cc-ldflags
+    '';
+  };
+
+  yocto_fhs = pkgs.buildFHSEnv {
+    name = "yocto-fhs";
+    targetPkgs = pkgs: with pkgs; [
+      # Compilers and binutils for -native recipes (gcc provides cpp, g++)
+      yoctoHostCC binutils gnumake
+      # glibc headers in /usr/include: perl's Errno_pm.PL only works if
+      # /usr/include/errno.h exists (its fallback needs cpp line markers,
+      # which Yocto's `gcc -E -P` cppstdin suppresses).
+      glibc.dev
+      # Core userland
+      coreutils bash findutils gnugrep gnused gawk which file
+      diffutils patch util-linux   # util-linux: flock, getopt
+      getconf hostname glibc.bin   # glibc.bin: ldd, iconv
+      # Archives / compression
+      gnutar gzip pigz bzip2 xz zstd lz4 unzip cpio
+      # HOSTTOOLS still requires the legacy `lz4c` name, which nixpkgs' lz4
+      # no longer installs; plain `lz4` accepts the same options.
+      (writeShellScriptBin "lz4c" ''exec ${lib.getBin lz4}/bin/lz4 "$@"'')
+      # Yocto-specific host tools
+      chrpath diffstat texinfo perl acl
+      # rpcgen: nixpkgs patches it to fall back to $RPCGEN_CPP / $CPP when
+      # /lib/cpp is missing. Yocto exports CPP as the full target command
+      # ("arm-...-gcc -E --sysroot=... -mcpu=..."), which rpcgen then tries
+      # to exec as a single program name (e.g. nfs-utils fails with "cannot
+      # find C preprocessor"). Drop both so it uses the host cpp, like the
+      # upstream rpcgen that supported distros ship.
+      (writeShellScriptBin "rpcgen" ''
+        unset CPP RPCGEN_CPP
+        exec ${lib.getBin rpcsvc-proto}/bin/rpcgen "$@"
+      '')
+      # Fetchers
+      git git-lfs git-repo wget openssh
+      # testimage / runtime testing, misc. NONFATAL tools
+      iproute2 iputils procps socat netcat
+      # Optional: faster rebuilds, devshell / menuconfig
+      ccache tmux ncurses
+      (python3.withPackages (ps: with ps; [
+        gitpython jinja2 pexpect subunit pip
+      ]))
+    ];
     runScript = "bash";
     profile = ''
-      export ARCH=arm64
-      export CROSS_COMPILE=${crossPrefix}
+      export LANG=en_US.UTF-8
+      export BB_ENV_PASSTHROUGH_ADDITIONS="LOCALE_ARCHIVE''${BB_ENV_PASSTHROUGH_ADDITIONS:+ $BB_ENV_PASSTHROUGH_ADDITIONS}"
     '';
   };
 in
@@ -110,10 +211,12 @@ in
   # Packages available directly in the devenv shell
   # ---------------------------------------------------------------------------
   packages = [
-    # FHS sandbox launchers (run by name: buildroot-fhs, uboot-fhs, linux-fhs)
+    # FHS sandbox launchers (run by name: buildroot-fhs, arm64-fhs,
+    # arm32-fhs, yocto-fhs)
     buildroot_fhs
-    uboot_fhs
-    linux_fhs
+    arm64_fhs
+    arm32_fhs
+    yocto_fhs
 
     # C/C++ development
     pkgs.ccls              # C/C++ language server
@@ -189,9 +292,10 @@ in
     export LD_LIBRARY_PATH="${pkgs.stdenv.cc.cc.lib}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
     echo "###############################################################################"
-    echo "# Run 'uboot-fhs' to enter the ARM64 U-Boot cross-compile FHS sandbox."
     echo "# Run 'buildroot-fhs' to enter the FHS sandbox before running Buildroot make."
-    echo "# Run 'linux-fhs' to enter the FHS sandbox before running kernel make."
+    echo "# Run 'arm64-fhs' for 64-bit ARM (Cortex-A55) U-Boot / kernel builds."
+    echo "# Run 'arm32-fhs' for 32-bit ARM (Cortex-A5) U-Boot / kernel builds."
+    echo "# Run 'yocto-fhs' before sourcing setup-environment / running bitbake."
     echo "###############################################################################"
   '';
 }

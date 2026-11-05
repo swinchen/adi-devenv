@@ -1,4 +1,6 @@
-{ pkgs, lib }:
+# crossPrefix: the binary is installed as `${crossPrefix}ldr` so U-Boot's
+# `$(CROSS_COMPILE)ldr` finds it.
+{ pkgs, lib, crossPrefix ? "aarch64-unknown-linux-gnu-" }:
 
 pkgs.stdenv.mkDerivation rec {
   pname = "adsp-ldr";
@@ -30,7 +32,7 @@ pkgs.stdenv.mkDerivation rec {
   '';
 
   postInstall = ''
-    mv $out/bin/ldr $out/bin/aarch64-unknown-linux-gnu-ldr
+    mv $out/bin/ldr $out/bin/${crossPrefix}ldr
   '';
 
   meta = {
