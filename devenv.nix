@@ -3,13 +3,16 @@
 # =============================================================================
 #
 # What this provides:
-#   * Four FHS sandboxes (see "FHS sandboxes" below) for building projects
+#   * Five FHS sandboxes (see "FHS sandboxes" below) for building projects
 #     whose build systems expect a conventional /usr, /lib layout:
 #       - buildroot-fhs  : Buildroot (host toolchain, hardening disabled)
 #       - arm64-fhs      : U-Boot and Linux kernel for 64-bit ARM (Cortex-A55,
 #                          e.g. SC598), plus the ADI `ldr` boot-stream tool
 #       - arm32-fhs      : U-Boot and Linux kernel for 32-bit ARM (Cortex-A5,
 #                          e.g. SC57x / SC58x), plus `ldr`
+#       - arm-fhs        : both ARM cross toolchains and both `ldr` tools in
+#                          one sandbox, for projects that build for both
+#                          (run `arm64` or `arm32` in it to select a target)
 #       - yocto-fhs      : Yocto / BitBake host tools (Yocto builds its own
 #                          cross toolchain)
 #   * Editor/dev tooling (ccls, clang-tools, cmake), board tooling (dtc,
@@ -59,6 +62,10 @@ let
   adsp-ldr-arm32 = import ./nix/adsp-ldr.nix {
     inherit pkgs lib;
     crossPrefix = crossPrefixArm32;
+  };
+
+  owfs = import ./nix/owfs.nix {
+    inherit pkgs lib;
   };
 
   # ---------------------------------------------------------------------------
@@ -129,6 +136,25 @@ let
     cross = crossPkgsArm32;
     crossPrefix = crossPrefixArm32;
     ldr = adsp-ldr-arm32;
+  };
+
+  # Both ARM architectures in one sandbox. The two toolchains and the two
+  # `ldr` tools have different prefixes, so they do not collide. ARCH and
+  # CROSS_COMPILE can only hold one value, so they are not set on entry:
+  # run `arm64` or `arm32` to select a target, or pass them to `make`.
+  arm_fhs = pkgs.buildFHSEnv {
+    name = "arm-fhs";
+    targetPkgs = pkgs:
+      [ adsp-ldr-arm64 adsp-ldr-arm32 ]
+      ++ crossBuildPkgs crossPkgsArm64 pkgs
+      ++ crossBuildPkgs crossPkgsArm32 pkgs
+      ++ commonFhsPkgs pkgs;
+    runScript = "bash";
+    profile = ''
+      arm64() { export ARCH=arm64 CROSS_COMPILE=${crossPrefixArm64}; }
+      arm32() { export ARCH=arm CROSS_COMPILE=${crossPrefixArm32}; }
+      export -f arm64 arm32
+    '';
   };
 
   # Yocto / OpenEmbedded (BitBake). Yocto builds its own cross toolchain and
@@ -212,10 +238,11 @@ in
   # ---------------------------------------------------------------------------
   packages = [
     # FHS sandbox launchers (run by name: buildroot-fhs, arm64-fhs,
-    # arm32-fhs, yocto-fhs)
+    # arm32-fhs, arm-fhs, yocto-fhs)
     buildroot_fhs
     arm64_fhs
     arm32_fhs
+    arm_fhs
     yocto_fhs
 
     # C/C++ development
@@ -229,8 +256,7 @@ in
     pkgs.dtc               # device-tree compiler
     pkgs.inetutils         # telnet (OpenOCD), ftp, etc.
     pkgs.sshuttle          # VPN-over-SSH into the lab network
-    pkgs.distrobox
-    pkgs.distrobox-tui
+    owfs                   # 1-Wire: owserver, owhttpd, owfs, owread/owwrite...
 
     # General utilities
     pkgs.jq
@@ -239,6 +265,16 @@ in
     pkgs.wget
     pkgs.htop
     pkgs.elf-info
+    pkgs.gh
+    pkgs.ruff
+    pkgs.ty
+    pkgs.srecord
+    pkgs.xxd
+
+    # CI/CD
+    pkgs.act
+
+    # pkgs.python3Packages.python-lsp-server
 
     # Mail: neomutt with GPG-encrypted OAuth2 tokens (Microsoft 365)
     pkgs.neomutt
@@ -273,7 +309,6 @@ in
     # Provides libstdc++.so.6 for prebuilt (non-Nix) binaries; see enterShell.
     pkgs.stdenv.cc.cc.lib
   ];
-
   # ---------------------------------------------------------------------------
   # Secrets
   # ---------------------------------------------------------------------------
@@ -290,11 +325,13 @@ in
   enterShell = ''
     # Let prebuilt binaries (e.g. vendor tools) find libstdc++.
     export LD_LIBRARY_PATH="${pkgs.stdenv.cc.cc.lib}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"
 
     echo "###############################################################################"
     echo "# Run 'buildroot-fhs' to enter the FHS sandbox before running Buildroot make."
     echo "# Run 'arm64-fhs' for 64-bit ARM (Cortex-A55) U-Boot / kernel builds."
     echo "# Run 'arm32-fhs' for 32-bit ARM (Cortex-A5) U-Boot / kernel builds."
+    echo "# Run 'arm-fhs' for both; 'arm64' or 'arm32' in it selects the target."
     echo "# Run 'yocto-fhs' before sourcing setup-environment / running bitbake."
     echo "###############################################################################"
   '';
